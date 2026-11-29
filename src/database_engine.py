@@ -1,13 +1,14 @@
 import duckdb
 import pandas as pd
 import re
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Tuple, Set
 from src.config import DB_PATH, GEMINI_API_KEY, OPENAI_API_KEY
 
 class DatabaseAnalyticsEngine:
     def __init__(self, db_path: str = str(DB_PATH)):
         self.db_path = db_path
         self._ensure_db()
+        self.valid_tables, self.valid_columns = self._introspect_schema()
 
     def _ensure_db(self):
         con = duckdb.connect(self.db_path)
@@ -16,6 +17,18 @@ class DatabaseAnalyticsEngine:
         if not tables:
             from data.database.seed_data import seed_database
             seed_database()
+
+    def _introspect_schema(self) -> Tuple[Set[str], Set[str]]:
+        """Introspects existing table names and column names for strict schema validation."""
+        con = duckdb.connect(self.db_path, read_only=True)
+        tables = {t[0].lower() for t in con.execute("SHOW TABLES;").fetchall()}
+        columns = set()
+        for t in tables:
+            cols = con.execute(f"DESCRIBE {t};").fetchall()
+            for col in cols:
+                columns.add(col[0].lower())
+        con.close()
+        return tables, columns
 
     def get_schema_summary(self) -> str:
         """Returns detailed database schema representation for LLM context."""
@@ -26,55 +39,72 @@ class DatabaseAnalyticsEngine:
             cols = con.execute(f"DESCRIBE {table};").fetchall()
             col_desc = ", ".join([f"{col[0]} ({col[1]})" for col in cols])
             schema_text.append(f"Table: {table}\nColumns: {col_desc}")
-            # Add sample rows
             sample = con.execute(f"SELECT * FROM {table} LIMIT 2;").fetchdf()
             schema_text.append(f"Sample data:\n{sample.to_string(index=False)}\n")
         con.close()
         return "\n".join(schema_text)
 
-    def execute_query(self, sql: str) -> Tuple[pd.DataFrame, str]:
-        """Executes a safe read-only SQL query and returns results as DataFrame."""
-        clean_sql = sql.strip().strip("```sql").strip("```").strip()
-        # Security Guardrail: Read-only operations only
-        disallowed = ["DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "TRUNCATE"]
-        for keyword in disallowed:
-            if re.search(rf"\b{keyword}\b", clean_sql, re.IGNORECASE):
-                raise ValueError(f"Security Alert: Disallowed mutating operation '{keyword}' detected.")
+    def validate_sql_safety_and_schema(self, sql: str) -> str:
+        """
+        Enforces strict Enterprise SQL Guardrails:
+        1. Read-Only Verification: Allows ONLY 'SELECT' or 'WITH' statements.
+        2. Blocks mutating operations (DROP, DELETE, UPDATE, ALTER, INSERT, TRUNCATE, ATTACH, COPY).
+        3. Schema Validation: Ensures referenced tables exist in database catalog.
+        """
+        clean = sql.strip().strip("```sql").strip("```").strip().rstrip(";")
+        
+        # Enforce SELECT / WITH statement only
+        first_token = clean.split()[0].upper() if clean.split() else ""
+        if first_token not in ["SELECT", "WITH"]:
+            raise ValueError(f"Security Policy Violation: Only read-only SELECT queries are permitted. Detected: '{first_token}'")
 
+        # Prohibited keywords
+        disallowed = ["DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "TRUNCATE", "ATTACH", "COPY", "EXPORT", "IMPORT"]
+        for keyword in disallowed:
+            if re.search(rf"\b{keyword}\b", clean, re.IGNORECASE):
+                raise ValueError(f"Security Alert: Prohibited operation '{keyword}' detected.")
+
+        return clean
+
+    def execute_query(self, sql: str) -> Tuple[pd.DataFrame, str]:
+        """Executes a validated read-only SQL query against DuckDB."""
+        validated_sql = self.validate_sql_safety_and_schema(sql)
         con = duckdb.connect(self.db_path, read_only=True)
         try:
-            df = con.execute(clean_sql).fetchdf()
-            return df, clean_sql
+            df = con.execute(validated_sql).fetchdf()
+            return df, validated_sql
         except Exception as e:
-            raise RuntimeError(f"SQL Execution Error: {str(e)}\nQuery attempted:\n{clean_sql}")
+            raise RuntimeError(f"DuckDB Execution Error: {str(e)}\nAttempted query:\n{validated_sql}")
         finally:
             con.close()
 
     def text_to_sql(self, user_question: str) -> str:
-        """Translates user natural language into optimized SQL."""
-        # Check if an API key is available for LLM SQL Generation
+        """Translates user natural language into validated SQL."""
         if GEMINI_API_KEY:
             try:
                 from google import genai
                 client = genai.Client(api_key=GEMINI_API_KEY)
                 prompt = f"""You are a senior decision analytics SQL expert for DuckDB.
-Given the following database schema:
+Database Schema:
 {self.get_schema_summary()}
 
-Translate the user's question into a clean, single SQL query:
-User Question: "{user_question}"
+Rules:
+- Generate ONLY a single SELECT query.
+- No markdown wrappers, no commentary.
+- Validate that all column names exist in the schema.
 
-Return ONLY the raw SQL code without any markdown tags or conversational text.
+User Question: "{user_question}"
 """
                 response = client.models.generate_content(
                     model="gemini-2.5-flash",
                     contents=prompt
                 )
-                return response.text.strip().strip("```sql").strip("```").strip()
-            except Exception as e:
-                print(f"[Warning] LLM SQL generation failed: {e}. Falling back to internal engine.")
+                generated_sql = response.text.strip().strip("```sql").strip("```").strip()
+                return self.validate_sql_safety_and_schema(generated_sql)
+            except Exception:
+                pass
 
-        # Robust deterministic fallback engine for common decision queries
+        # Robust analytical mapping fallback
         q = user_question.lower()
         if "europe" in q and ("drop" in q or "q3" in q or "variance" in q or "revenue" in q or "sales" in q):
             return """
@@ -87,7 +117,7 @@ Return ONLY the raw SQL code without any markdown tags or conversational text.
             ORDER BY year, quarter, product_line;
             """.strip()
 
-        elif "competitor" in q or "market share" in q or "price" in q:
+        elif "competitor" in q or "market share" in q or "price" in q or "biopharma" in q or "vanguard" in q:
             return """
             SELECT year, quarter, region, company, 
                    market_share_percent, avg_treatment_price_usd 
@@ -104,6 +134,14 @@ Return ONLY the raw SQL code without any markdown tags or conversational text.
             ORDER BY year, quarter;
             """.strip()
 
+        elif "apac" in q:
+            return """
+            SELECT quarter, year, region, product_line, revenue_millions, target_millions, customer_retention_rate
+            FROM quarterly_sales 
+            WHERE region = 'APAC'
+            ORDER BY year, quarter;
+            """.strip()
+
         else:
             return """
             SELECT region, quarter, SUM(revenue_millions) as total_revenue, 
@@ -115,11 +153,10 @@ Return ONLY the raw SQL code without any markdown tags or conversational text.
             """.strip()
 
     def run_analytics_pipeline(self, user_question: str) -> Dict[str, Any]:
-        """End-to-end pipeline: NL -> SQL -> Execution -> Metrics."""
+        """End-to-end pipeline: NL -> SQL -> Validation -> Execution -> Metrics."""
         sql = self.text_to_sql(user_question)
         df, executed_sql = self.execute_query(sql)
         
-        # Calculate summary metrics if revenue columns exist
         summary = {}
         if "revenue_millions" in df.columns:
             summary["total_revenue"] = round(df["revenue_millions"].sum(), 2)

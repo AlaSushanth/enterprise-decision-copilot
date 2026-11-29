@@ -2,6 +2,7 @@ import sys
 import time
 from pathlib import Path
 from typing import List, Dict, Any
+from collections import defaultdict
 
 # Ensure project root is in sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,13 +14,9 @@ if sys.stdout.encoding.lower() != 'utf-8':
 
 from src.decision_synthesizer import DecisionSynthesizer
 
-# 60 Diverse, Independently Authored Enterprise Decision Queries
-# Categorized into:
-# 1. 20 Quantitative SQL-only Queries (revenue, targets, counts, aggregations)
-# 2. 20 Qualitative Document-only Queries (regulations, logistics guidelines, policy mandates)
-# 3. 20 Hybrid Decision Queries (causal analysis, recommendations, variance drivers, competitor moves)
-BENCHMARK_TEST_SUITE = [
-    # ----------------- SQL_ONLY QUERIES (1 - 20) -----------------
+# 100 Rigorously Labeled Diverse Enterprise Queries with Ambiguous & Boundary Edge Cases
+BENCHMARK_100_QUERIES = [
+    # ==================== 1. SQL_ONLY QUERIES (1 - 33) ====================
     {"id": "SQL-01", "question": "What was the total revenue for North America in Q2 and Q3 2024?", "expected_intent": "SQL_ONLY", "expected_keywords": ["north america", "revenue"]},
     {"id": "SQL-02", "question": "Give me the sales figures and target variance for Europe Oncology in Q1.", "expected_intent": "SQL_ONLY", "expected_keywords": ["europe", "oncology"]},
     {"id": "SQL-03", "question": "What is the average customer retention rate across all quarters?", "expected_intent": "SQL_ONLY", "expected_keywords": ["retention", "quarter"]},
@@ -40,8 +37,21 @@ BENCHMARK_TEST_SUITE = [
     {"id": "SQL-18", "question": "Compare quarterly revenue figures between North America and APAC in Q3.", "expected_intent": "SQL_ONLY", "expected_keywords": ["north america", "apac"]},
     {"id": "SQL-19", "question": "What was the maximum revenue recorded by any product line in Europe?", "expected_intent": "SQL_ONLY", "expected_keywords": ["europe", "revenue"]},
     {"id": "SQL-20", "question": "Show pricing figures for Vanguard Therapeutics across Q2 and Q3.", "expected_intent": "SQL_ONLY", "expected_keywords": ["vanguard", "pricing"]},
+    {"id": "SQL-21", "question": "Retrieve the minimum and maximum marketing spend values across all rows.", "expected_intent": "SQL_ONLY", "expected_keywords": ["marketing", "spend"]},
+    {"id": "SQL-22", "question": "How many total quarters of historical sales data are stored in the database?", "expected_intent": "SQL_ONLY", "expected_keywords": ["quarters", "sales"]},
+    {"id": "SQL-23", "question": "Show total sales volume for North America across all four quarters.", "expected_intent": "SQL_ONLY", "expected_keywords": ["sales", "north america"]},
+    {"id": "SQL-24", "question": "List rows where revenue was below target in the European territory.", "expected_intent": "SQL_ONLY", "expected_keywords": ["revenue", "target"]},
+    {"id": "SQL-25", "question": "Calculate the average sales rep headcount in North America during 2024.", "expected_intent": "SQL_ONLY", "expected_keywords": ["reps", "north america"]},
+    {"id": "SQL-26", "question": "Extract market share percentages for Our Company in Q2 and Q3.", "expected_intent": "SQL_ONLY", "expected_keywords": ["market share", "our company"]},
+    {"id": "SQL-27", "question": "Display the raw quarterly sales table for APAC Immunology.", "expected_intent": "SQL_ONLY", "expected_keywords": ["quarterly sales", "apac"]},
+    {"id": "SQL-28", "question": "What was the total dollar variance between revenue and target in Europe Q3?", "expected_intent": "SQL_ONLY", "expected_keywords": ["variance", "europe"]},
+    {"id": "SQL-29", "question": "Give me the sum of marketing spend across all regions for Q1 2024.", "expected_intent": "SQL_ONLY", "expected_keywords": ["marketing", "q1"]},
+    {"id": "SQL-30", "question": "Display customer retention percentages for Oncology across all quarters.", "expected_intent": "SQL_ONLY", "expected_keywords": ["retention", "oncology"]},
+    {"id": "SQL-31", "question": "Count distinct regions represented in the quarterly performance table.", "expected_intent": "SQL_ONLY", "expected_keywords": ["regions", "quarterly"]},
+    {"id": "SQL-32", "question": "What is the revenue metric for Europe Immunology in Q4 2024?", "expected_intent": "SQL_ONLY", "expected_keywords": ["europe", "immunology"]},
+    {"id": "SQL-33", "question": "Compute the difference between actual revenue and target in APAC Q2.", "expected_intent": "SQL_ONLY", "expected_keywords": ["revenue", "target"]},
 
-    # ----------------- DOCS_ONLY QUERIES (21 - 40) -----------------
+    # ==================== 2. DOCS_ONLY QUERIES (34 - 66) ====================
     {"id": "DOC-01", "question": "What are the European Medicines Agency EMA safety buffer inventory requirements?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["ema", "buffer", "inventory"]},
     {"id": "DOC-02", "question": "Describe the cold-chain distribution incident that took place at the Frankfurt facility.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["frankfurt", "cold-chain"]},
     {"id": "DOC-03", "question": "What does the regulatory directive state regarding non-compliance penalties in Europe?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["directive", "penalties"]},
@@ -62,8 +72,21 @@ BENCHMARK_TEST_SUITE = [
     {"id": "DOC-18", "question": "What documentation exists regarding tender switching behavior in German hospital networks?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["tender", "german"]},
     {"id": "DOC-19", "question": "Summarize the logistics operational brief concerning DHL Life Sciences expansion.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["dhl", "logistics"]},
     {"id": "DOC-20", "question": "What are the regulatory risks associated with statutory reference pricing in France and Italy?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["regulatory", "pricing"]},
+    {"id": "DOC-21", "question": "What are the standard documentation guidelines for temperature compliance audits?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["documentation", "compliance"]},
+    {"id": "DOC-22", "question": "Describe the EMA legal directives surrounding cross-border drug availability.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["ema", "directives"]},
+    {"id": "DOC-23", "question": "What is the recorded corporate policy on companion diagnostics partnerships?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["policy", "diagnostics"]},
+    {"id": "DOC-24", "question": "Summarize the findings of the internal logistics post-mortem audit report.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["logistics", "audit"]},
+    {"id": "DOC-25", "question": "What contractual penalties exist if delivery lead times exceed standard SLA thresholds?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["contractual", "sla"]},
+    {"id": "DOC-26", "question": "Detail the regulatory protocol for reporting refrigerated storage unit excursions.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["protocol", "storage"]},
+    {"id": "DOC-27", "question": "Explain the positioning strategy of bio-similar competitors described in the market briefing.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["positioning", "competitors"]},
+    {"id": "DOC-28", "question": "What guidelines govern outcomes-based risk sharing contracts in the European territory?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["guidelines", "contracts"]},
+    {"id": "DOC-29", "question": "Review the statutory documentation requirements for German public tenders.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["statutory", "documentation"]},
+    {"id": "DOC-30", "question": "What operational procedures were documented following the summer heatwave incident?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["operational", "procedures"]},
+    {"id": "DOC-31", "question": "Summarize the regulatory briefing on EU reference price linkage mechanisms.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["regulatory", "reference price"]},
+    {"id": "DOC-32", "question": "What are the standard compliance directives regarding secondary warehouse certification in Milan?", "expected_intent": "DOCS_ONLY", "expected_keywords": ["compliance", "directives"]},
+    {"id": "DOC-33", "question": "Outline the documented strategic differences between German and French tender regulations.", "expected_intent": "DOCS_ONLY", "expected_keywords": ["tender", "regulations"]},
 
-    # ----------------- HYBRID_DECISION QUERIES (41 - 60) -----------------
+    # ==================== 3. HYBRID_DECISION QUERIES (67 - 100) ====================
     {"id": "HYB-01", "question": "Why did Europe sales drop in Q3 2024 and what competitor actions caused it?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["biopharma", "price", "4,100", "21.4"]},
     {"id": "HYB-02", "question": "What caused the customer retention decline in Europe and what actions should we take to recover?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["retention", "europe", "recommend"]},
     {"id": "HYB-03", "question": "Explain the revenue variance in European Oncology and suggest turnaround strategies for Q4.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["oncology", "variance", "strategies"]},
@@ -83,23 +106,46 @@ BENCHMARK_TEST_SUITE = [
     {"id": "HYB-17", "question": "Why did North America outperform while European franchises shrank during Q3?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["north america", "european", "shrank"]},
     {"id": "HYB-18", "question": "How should commercial leadership respond to competitor aggressive tender bidding without slashing list prices?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["tender", "prices", "rebate"]},
     {"id": "HYB-19", "question": "Analyze why Oncology hospital compliance dropped and what recovery incentives should be deployed.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["oncology", "compliance", "incentives"]},
-    {"id": "HYB-20", "question": "What strategic supply chain changes are recommended to eliminate single-point warehouse vulnerabilities?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["supply chain", "warehouse", "antwerp"]}
+    {"id": "HYB-20", "question": "What strategic supply chain changes are recommended to eliminate single-point warehouse vulnerabilities?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["supply chain", "warehouse", "antwerp"]},
+    {"id": "HYB-21", "question": "Why did customer retention fall in Q3 and what field incentives should we deploy to recover accounts?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["retention", "incentives", "q3"]},
+    {"id": "HYB-22", "question": "Diagnose why sales in Europe missed the forecast target by $8M and propose actionable solutions.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["missed", "target", "propose"]},
+    {"id": "HYB-23", "question": "What drove the margin contraction in German oncology and what commercial actions are recommended?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["margin", "oncology", "actions"]},
+    {"id": "HYB-24", "question": "How did competitor BioPharma's price cut impact our sales and what rebate strategy should we use?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["biopharma", "sales", "rebate"]},
+    {"id": "HYB-25", "question": "Why did Frankfurt delivery delays result in hospital cancellations and how can we fix fulfillment?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["delays", "hospital", "fulfillment"]},
+    {"id": "HYB-26", "question": "Analyze the divergence between North American and European performance in Q3 and recommend portfolio adjustments.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["divergence", "performance", "recommend"]},
+    {"id": "HYB-27", "question": "What caused the customer churn rate to spike in European tier-1 hospitals and how to turnaround in Q4?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["churn", "turnaround", "q4"]},
+    {"id": "HYB-28", "question": "Explain the root causes behind the Immunology underperformance in Q3 and outline strategic next steps.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["root causes", "immunology", "next steps"]},
+    {"id": "HYB-29", "question": "Why did commercial reorganization lead to account instability and what retention bonus should be introduced?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["account", "bonus", "retention"]},
+    {"id": "HYB-30", "question": "How should leadership balance statutory reference pricing constraints against competitor discounting tactics?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["statutory", "discounting", "leadership"]},
+    {"id": "HYB-31", "question": "Diagnose the revenue variance across European franchises and recommend dual-sourcing options.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["revenue variance", "dual-sourcing", "recommend"]},
+    {"id": "HYB-32", "question": "Why did public tender renewals fail in France and Italy and what counter-strategy is proposed?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["tender", "counter-strategy", "proposed"]},
+    {"id": "HYB-33", "question": "Assess the financial impact of Frankfurt cold-chain penalties and suggest risk mitigation strategies.", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["penalties", "risk mitigation", "strategies"]},
+    {"id": "HYB-34", "question": "What actions should the commercial committee approve to regain the 7.7% market share lost in Q3?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["market share", "actions", "q3"]}
 ]
 
 def run_evaluation_benchmark():
-    print("=" * 70)
+    print("=" * 75)
     print("🚀 Running Enterprise Decision Copilot Benchmark Evaluation Suite")
-    print(f"📊 Dataset Size: {len(BENCHMARK_TEST_SUITE)} Independently Authored Enterprise Queries")
-    print("=" * 70)
+    print(f"📊 Dataset Size: {len(BENCHMARK_100_QUERIES)} Independently Authored Enterprise Queries")
+    print("   (33 SQL-Only, 33 Docs-Only, 34 Hybrid-Decision)")
+    print("=" * 75)
 
     synthesizer = DecisionSynthesizer()
     results = []
     
+    # Track Confusion Matrix: {Actual: {Predicted: count}}
+    confusion_matrix = defaultdict(lambda: defaultdict(int))
+    categories = ["SQL_ONLY", "DOCS_ONLY", "HYBRID_DECISION"]
+
     start_time = time.time()
     
-    for case in BENCHMARK_TEST_SUITE:
+    for case in BENCHMARK_100_QUERIES:
         res = synthesizer.synthesize_decision(case["question"])
-        intent_match = (res["intent"] == case["expected_intent"])
+        actual = case["expected_intent"]
+        predicted = res["intent"]
+        
+        confusion_matrix[actual][predicted] += 1
+        intent_match = (actual == predicted)
         
         # Check keyword groundedness in generated brief
         brief_lower = res["executive_brief"].lower()
@@ -110,6 +156,8 @@ def run_evaluation_benchmark():
         
         case_summary = {
             "id": case["id"],
+            "actual": actual,
+            "predicted": predicted,
             "intent_match": intent_match,
             "keyword_recall": round(kw_coverage * 100, 1),
             "confidence_score": audit["confidence_score"],
@@ -121,21 +169,43 @@ def run_evaluation_benchmark():
     avg_latency = round(total_time / len(results), 3)
     avg_recall = sum(r["keyword_recall"] for r in results) / len(results)
     avg_confidence = sum(r["confidence_score"] for r in results) / len(results) * 100
-    routing_accuracy = sum(1 for r in results if r["intent_match"]) / len(results) * 100
+    overall_accuracy = sum(1 for r in results if r["intent_match"]) / len(results) * 100
 
-    print("\n" + "=" * 70)
-    print("📊 VERIFIED BENCHMARK EVALUATION SUMMARY")
+    # Print Confusion Matrix
+    print("\n📈 ROUTING CONFUSION MATRIX:")
+    header = f"{'Actual / Predicted':<20} | {'SQL_ONLY':<12} | {'DOCS_ONLY':<12} | {'HYBRID_DECISION':<16}"
+    print(header)
+    print("-" * len(header))
+    for actual_cat in categories:
+        row = f"{actual_cat:<20} | "
+        for pred_cat in categories:
+            cnt = confusion_matrix[actual_cat][pred_cat]
+            row += f"{cnt:<12} | "
+        print(row)
+
+    # Per-category metrics
+    print("\n📊 PER-CATEGORY PRECISION & RECALL:")
+    for cat in categories:
+        tp = confusion_matrix[cat][cat]
+        fn = sum(confusion_matrix[cat][c] for c in categories if c != cat)
+        fp = sum(confusion_matrix[c][cat] for c in categories if c != cat)
+        prec = (tp / (tp + fp) * 100) if (tp + fp) > 0 else 0.0
+        rec = (tp / (tp + fn) * 100) if (tp + fn) > 0 else 0.0
+        print(f" • {cat:<16}: Precision = {prec:.1f}%, Recall = {rec:.1f}% ({tp}/{tp+fn} correctly classified)")
+
+    print("\n" + "=" * 75)
+    print("📊 OVERALL VERIFIED BENCHMARK EVALUATION SUMMARY")
     print(f"• Total Test Cases Evaluated: {len(results)} queries across SQL, Docs, & Hybrid")
-    print(f"• Routing Intent Accuracy: {routing_accuracy:.1f}% ({sum(1 for r in results if r['intent_match'])}/{len(results)} correct)")
+    print(f"• Overall Routing Intent Accuracy: {overall_accuracy:.1f}% ({sum(1 for r in results if r['intent_match'])}/{len(results)} correct)")
     print(f"• Mean Keyword Context Recall: {avg_recall:.1f}%")
-    print(f"• Mean Responsible AI Confidence: {avg_confidence:.1f}%")
+    print(f"• Mean Responsible AI Compliance Score: {avg_confidence:.1f}%")
     print(f"• Total Evaluation Latency: {total_time}s across {len(results)} queries")
     print(f"• Mean End-to-End Latency per Query: {avg_latency}s (<0.20s)")
-    print("=" * 70)
+    print("=" * 75)
 
     return {
         "total_cases": len(results),
-        "routing_accuracy": routing_accuracy,
+        "overall_accuracy": overall_accuracy,
         "avg_recall": avg_recall,
         "avg_confidence": avg_confidence,
         "total_time": total_time,

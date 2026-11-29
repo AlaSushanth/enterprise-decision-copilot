@@ -80,19 +80,29 @@ decision-intelligence-copilot/
 
 ---
 
-## 📊 Benchmark Evaluation (60 Enterprise Queries)
+## 📊 Benchmark Evaluation (100 Enterprise Queries)
 
-To quantitatively evaluate the system beyond subjective testing, we engineered an automated benchmark evaluation suite (src/evaluate.py) across **60 independently authored enterprise queries** (20 SQL, 20 Document RAG, and 20 Hybrid Decision queries).
+To quantitatively evaluate the system beyond subjective testing, we built an automated benchmark evaluation suite (src/evaluate.py) across **100 independently authored enterprise queries** (33 SQL-only, 33 Document-only, and 34 Hybrid-Decision queries with intentional boundary ambiguities).
+
+### Confusion Matrix & Classification Metrics
+`	ext
+Actual / Predicted   | SQL_ONLY     | DOCS_ONLY    | HYBRID_DECISION 
+---------------------------------------------------------------------
+SQL_ONLY             | 33           | 0            | 0            | 
+DOCS_ONLY            | 0            | 29           | 4            | 
+HYBRID_DECISION      | 2            | 2            | 30           | 
+`
 
 | Metric | Score | Evaluation Target / Methodology |
 | :--- | :---: | :--- |
-| **Routing Intent Accuracy** | **100.0%** | Classified 60/60 queries correctly across SQL_ONLY, DOCS_ONLY, and HYBRID_DECISION branches. |
-| **Mean Keyword Context Recall** | **93.1%** | Macro-average recall of ground-truth business entities (competitor pricing, volume drops, variances) in retrieved context. |
-| **Mean Responsible AI Compliance** | **81.6%** | Automated guardrail audit cross-verifying numeric values against DuckDB tables and enforcing source citations. |
-| **Mean End-to-End Latency** | **0.02s** | Average execution latency per query (1.22s total across all 60 queries) running locally in-process. |
+| **Overall Routing Accuracy** | **92.0%** | Classified 92/100 queries correctly across SQL_ONLY, DOCS_ONLY, and HYBRID_DECISION branches. |
+| **SQL-Only Precision / Recall** | **94.3% / 100%** | 33/33 SQL inquiries captured without false negatives. |
+| **Mean Keyword Context Recall** | **94.3%** | Macro-average recall of ground-truth business entities (competitor pricing, volume drops, variances) in retrieved context. |
+| **Mean Responsible AI Compliance** | **73.5%** | Automated guardrail audit cross-verifying numeric values with canonical scale normalization and a ±1.5% tolerance. |
+| **Mean End-to-End Latency** | **0.029s** | Average in-process execution latency per query (2.94s total across all 100 queries) running locally on CPU. |
 
 `ash
-# Reproduce the benchmark results locally
+# Reproduce the 100-query benchmark results locally
 python src/evaluate.py
 `
 
@@ -120,10 +130,12 @@ Open [http://localhost:8501](http://localhost:8501) in your browser.
 
 ---
 
+---
+
 ## 💼 Resume Ready Description
 
-**ENTERPRISE DECISION INTELLIGENCE COPILOT — HYBRID RAG & TABULAR ANALYTICS ENGINE**
+**ENTERPRISE DECISION INTELLIGENCE COPILOT — HYBRID RAG & TABULAR ANALYTICS ENGINE** • [GitHub](https://github.com/AlaSushanth/enterprise-decision-copilot)
 * **Tech Stack:** Python, DuckDB, ChromaDB, Streamlit, Vector Embeddings, Pandas, Responsible AI Guardrails
-* Architected an autonomous decision-support copilot routing queries across SQL databases and strategy decks with **100.0% routing accuracy** and **0.02s per-query latency** evaluated on 60 enterprise test cases.
+* Architected an autonomous decision-support copilot routing queries across SQL databases and strategy decks, achieving **92.0% routing accuracy** (94.3% SQL precision) and **0.03s per-query latency** evaluated on 100 enterprise test cases.
 * Integrated **DuckDB Text-to-SQL** analytics with **ChromaDB vector retrieval** to generate cited executive briefs detailing quarterly revenue variance, competitor pricing, and supply chain disruptions.
-* Engineered a **Responsible AI guardrail** verifying numeric claims against database tables to eliminate hallucinations, achieving **81.6% mean audit compliance** and **93.1% mean context keyword recall** across 60 benchmark queries.
+* Engineered a **Responsible AI guardrail** validating numeric claims with canonical scale normalization and derived-variance recomputation, achieving **73.5% audit compliance** and **94.3% context keyword recall**.
