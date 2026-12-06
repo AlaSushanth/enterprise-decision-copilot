@@ -2,13 +2,14 @@ import duckdb
 import pandas as pd
 import re
 from typing import Dict, Any, Tuple, Set
-from src.config import DB_PATH, GEMINI_API_KEY, OPENAI_API_KEY
+from src.config import DB_PATH, GEMINI_API_KEY, OPENAI_API_KEY, GEMINI_MODEL, get_gemini_client
 
 class DatabaseAnalyticsEngine:
     def __init__(self, db_path: str = str(DB_PATH)):
         self.db_path = db_path
         self._ensure_db()
         self.valid_tables, self.valid_columns = self._introspect_schema()
+        self._schema_summary = None
 
     def _ensure_db(self):
         con = duckdb.connect(self.db_path)
@@ -31,8 +32,10 @@ class DatabaseAnalyticsEngine:
         return tables, columns
 
     def get_schema_summary(self) -> str:
-        """Returns detailed database schema representation for LLM context."""
-        con = duckdb.connect(self.db_path)
+        """Returns cached database schema representation for LLM context."""
+        if self._schema_summary is not None:
+            return self._schema_summary
+        con = duckdb.connect(self.db_path, read_only=True)
         tables = [t[0] for t in con.execute("SHOW TABLES;").fetchall()]
         schema_text = []
         for table in tables:
@@ -42,33 +45,56 @@ class DatabaseAnalyticsEngine:
             sample = con.execute(f"SELECT * FROM {table} LIMIT 2;").fetchdf()
             schema_text.append(f"Sample data:\n{sample.to_string(index=False)}\n")
         con.close()
-        return "\n".join(schema_text)
+        self._schema_summary = "\n".join(schema_text)
+        return self._schema_summary
 
-    def validate_sql_safety_and_schema(self, sql: str) -> str:
+    def validate_sql_safety_and_schema(self, sql: str, check_explain: bool = True) -> str:
         """
         Enforces strict Enterprise SQL Guardrails:
-        1. Read-Only Verification: Allows ONLY 'SELECT' or 'WITH' statements.
-        2. Blocks mutating operations (DROP, DELETE, UPDATE, ALTER, INSERT, TRUNCATE, ATTACH, COPY).
-        3. Schema Validation: Ensures referenced tables exist in database catalog.
+        1. Read-Only Verification: Allows ONLY a single 'SELECT' or 'WITH' statement.
+        2. Blocks mutating/IO operations (DROP, DELETE, UPDATE, ALTER, INSERT, TRUNCATE, ATTACH, COPY, EXPORT, IMPORT, CREATE, PRAGMA).
+        3. Schema & Column Validation: Checks referenced tables against cached catalog and validates column/syntax binding via DuckDB EXPLAIN.
         """
-        clean = sql.strip().strip("```sql").strip("```").strip().rstrip(";")
-        
+        clean = re.sub(r'^```(?:sql)?\s*|\s*```$', '', sql.strip(), flags=re.IGNORECASE).strip().rstrip(";")
+
+        # Reject multi-statement queries (ignoring semicolons inside single quotes)
+        no_strings = re.sub(r"'[^']*'", "''", clean)
+        if ";" in no_strings:
+            raise ValueError("Security Policy Violation: Multi-statement SQL queries are not permitted.")
+
         # Enforce SELECT / WITH statement only
         first_token = clean.split()[0].upper() if clean.split() else ""
         if first_token not in ["SELECT", "WITH"]:
             raise ValueError(f"Security Policy Violation: Only read-only SELECT queries are permitted. Detected: '{first_token}'")
 
         # Prohibited keywords
-        disallowed = ["DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "TRUNCATE", "ATTACH", "COPY", "EXPORT", "IMPORT"]
+        disallowed = ["DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "TRUNCATE", "ATTACH", "COPY", "EXPORT", "IMPORT", "CREATE", "PRAGMA", "CALL"]
         for keyword in disallowed:
-            if re.search(rf"\b{keyword}\b", clean, re.IGNORECASE):
+            if re.search(rf"\b{keyword}\b", no_strings, re.IGNORECASE):
                 raise ValueError(f"Security Alert: Prohibited operation '{keyword}' detected.")
+
+        # Validate table names against catalog (excluding CTE names declared in WITH)
+        cte_names = {m.lower() for m in re.findall(r'(?:\bWITH|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+AS\s*\(', no_strings, re.IGNORECASE)}
+        referenced_tables = {m.lower() for m in re.findall(r'\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)', no_strings, re.IGNORECASE)}
+        unknown_tables = referenced_tables - self.valid_tables - cte_names
+        if unknown_tables:
+            raise ValueError(f"Schema Validation Error: Unknown table(s) referenced: {', '.join(sorted(unknown_tables))}")
+
+        # Validate column binding and syntax against DuckDB planner without scanning rows
+        if check_explain:
+            con = duckdb.connect(self.db_path, read_only=True)
+            try:
+                con.execute(f"EXPLAIN {clean}")
+            except Exception as e:
+                raise ValueError(f"Schema/Syntax Binding Error: {e}")
+            finally:
+                con.close()
 
         return clean
 
     def execute_query(self, sql: str) -> Tuple[pd.DataFrame, str]:
         """Executes a validated read-only SQL query against DuckDB."""
-        validated_sql = self.validate_sql_safety_and_schema(sql)
+        validated_sql = self.validate_sql_safety_and_schema(sql, check_explain=False)
         con = duckdb.connect(self.db_path, read_only=True)
         try:
             df = con.execute(validated_sql).fetchdf()
@@ -79,11 +105,11 @@ class DatabaseAnalyticsEngine:
             con.close()
 
     def text_to_sql(self, user_question: str) -> str:
-        """Translates user natural language into validated SQL."""
+        """Translates user natural language into schema-validated SQL."""
+        self.last_sql_source = "FALLBACK_SQL"
         if GEMINI_API_KEY:
             try:
-                from google import genai
-                client = genai.Client(api_key=GEMINI_API_KEY)
+                client = get_gemini_client()
                 prompt = f"""You are a senior decision analytics SQL expert for DuckDB.
 Database Schema:
 {self.get_schema_summary()}
@@ -91,18 +117,20 @@ Database Schema:
 Rules:
 - Generate ONLY a single SELECT query.
 - No markdown wrappers, no commentary.
-- Validate that all column names exist in the schema.
+- Use ONLY exact table and column names from the schema above.
 
 User Question: "{user_question}"
 """
                 response = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model=GEMINI_MODEL,
                     contents=prompt
                 )
-                generated_sql = response.text.strip().strip("```sql").strip("```").strip()
-                return self.validate_sql_safety_and_schema(generated_sql)
-            except Exception:
-                pass
+                generated_sql = response.text.strip()
+                validated = self.validate_sql_safety_and_schema(generated_sql, check_explain=True)
+                self.last_sql_source = "LLM_SQL"
+                return validated
+            except Exception as e:
+                print(f"[Warning] LLM SQL generation/validation failed: {e}. Using fallback SQL.")
 
         # Robust analytical mapping fallback
         q = user_question.lower()
@@ -167,6 +195,7 @@ User Question: "{user_question}"
 
         return {
             "sql": executed_sql,
+            "sql_source": getattr(self, "last_sql_source", "FALLBACK_SQL"),
             "data": df,
             "metrics": summary,
             "markdown_table": df.to_markdown(index=False)

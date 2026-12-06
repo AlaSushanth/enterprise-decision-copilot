@@ -123,11 +123,13 @@ BENCHMARK_100_QUERIES = [
     {"id": "HYB-34", "question": "What actions should the commercial committee approve to regain the 7.7% market share lost in Q3?", "expected_intent": "HYBRID_DECISION", "expected_keywords": ["market share", "actions", "q3"]}
 ]
 
-def run_evaluation_benchmark():
+def run_evaluation_benchmark(queries=None, use_llm: bool = False, label: str = "Local In-Process Pipeline"):
+    if queries is None:
+        queries = BENCHMARK_100_QUERIES
+
     print("=" * 75)
-    print("🚀 Running Enterprise Decision Copilot Benchmark Evaluation Suite")
-    print(f"📊 Dataset Size: {len(BENCHMARK_100_QUERIES)} Independently Authored Enterprise Queries")
-    print("   (33 SQL-Only, 33 Docs-Only, 34 Hybrid-Decision)")
+    print(f"🚀 Running Benchmark: {label}")
+    print(f"📊 Dataset Size: {len(queries)} Independently Authored Enterprise Queries (use_llm={use_llm})")
     print("=" * 75)
 
     synthesizer = DecisionSynthesizer()
@@ -139,8 +141,8 @@ def run_evaluation_benchmark():
 
     start_time = time.time()
     
-    for case in BENCHMARK_100_QUERIES:
-        res = synthesizer.synthesize_decision(case["question"])
+    for idx, case in enumerate(queries, 1):
+        res = synthesizer.synthesize_decision(case["question"], use_llm=use_llm)
         actual = case["expected_intent"]
         predicted = res["intent"]
         
@@ -153,6 +155,7 @@ def run_evaluation_benchmark():
         kw_coverage = len(matched_kw) / len(case["expected_keywords"])
         
         audit = res["audit_report"]
+        tel = res.get("telemetry", {})
         
         case_summary = {
             "id": case["id"],
@@ -161,12 +164,31 @@ def run_evaluation_benchmark():
             "intent_match": intent_match,
             "keyword_recall": round(kw_coverage * 100, 1),
             "confidence_score": audit["confidence_score"],
-            "compliance_status": audit["compliance_status"]
+            "compliance_status": audit["compliance_status"],
+            "routed_by": tel.get("routed_by", "WEIGHTED_SEMANTIC_ENGINE"),
+            "sql_source": tel.get("sql_source", "NONE"),
+            "synthesis_source": tel.get("synthesis_source", "FALLBACK_TEMPLATE"),
+            "retrieval_s": tel.get("retrieval_s", 0.0),
+            "synthesis_s": tel.get("synthesis_s", 0.0),
+            "total_s": tel.get("total_s", 0.0),
         }
         results.append(case_summary)
+        if use_llm:
+            calls_made = (1 if case_summary["routed_by"] == "LLM_FALLBACK" else 0) + \
+                         (1 if case_summary["sql_source"] == "LLM_SQL" else 0) + \
+                         (1 if case_summary["synthesis_source"] == "LLM_SYNTHESIS" else 0)
+            print(f"  [{idx}/{len(queries)}] {case['id']} -> {predicted} ({case_summary['routed_by']}) | SQL={case_summary['sql_source']} | Synth={case_summary['synthesis_source']} | {case_summary['total_s']:.2f}s | Audit={audit['confidence_score']*100:.0f}%")
+            # Respect 15 RPM Gemini Free Tier quota cleanly (sleep does NOT affect per-query total_s telemetry)
+            if idx < len(queries) and calls_made > 0:
+                target_window = calls_made * 4.5
+                sleep_s = max(0.0, target_window - case_summary["total_s"])
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
 
     total_time = round(time.time() - start_time, 2)
-    avg_latency = round(total_time / len(results), 3)
+    avg_latency = round(sum(r["total_s"] for r in results) / len(results), 3)
+    avg_retrieval = round(sum(r["retrieval_s"] for r in results) / len(results), 4)
+    avg_synthesis = round(sum(r["synthesis_s"] for r in results) / len(results), 3)
     avg_recall = sum(r["keyword_recall"] for r in results) / len(results)
     avg_confidence = sum(r["confidence_score"] for r in results) / len(results) * 100
     overall_accuracy = sum(1 for r in results if r["intent_match"]) / len(results) * 100
@@ -193,14 +215,19 @@ def run_evaluation_benchmark():
         rec = (tp / (tp + fn) * 100) if (tp + fn) > 0 else 0.0
         print(f" • {cat:<16}: Precision = {prec:.1f}%, Recall = {rec:.1f}% ({tp}/{tp+fn} correctly classified)")
 
+    llm_routed = sum(1 for r in results if r["routed_by"] == "LLM_FALLBACK")
+    llm_sql = sum(1 for r in results if r["sql_source"] == "LLM_SQL")
+    llm_synth = sum(1 for r in results if r["synthesis_source"] == "LLM_SYNTHESIS")
+
     print("\n" + "=" * 75)
-    print("📊 OVERALL VERIFIED BENCHMARK EVALUATION SUMMARY")
-    print(f"• Total Test Cases Evaluated: {len(results)} queries across SQL, Docs, & Hybrid")
+    print(f"📊 SUMMARY ({label})")
+    print(f"• Total Test Cases Evaluated: {len(results)} queries")
     print(f"• Overall Routing Intent Accuracy: {overall_accuracy:.1f}% ({sum(1 for r in results if r['intent_match'])}/{len(results)} correct)")
+    print(f"• Execution Breakdown: LLM_Router={llm_routed}, LLM_SQL={llm_sql}, LLM_Synthesis={llm_synth}")
     print(f"• Mean Keyword Context Recall: {avg_recall:.1f}%")
     print(f"• Mean Responsible AI Compliance Score: {avg_confidence:.1f}%")
-    print(f"• Total Evaluation Latency: {total_time}s across {len(results)} queries")
-    print(f"• Mean End-to-End Latency per Query: {avg_latency}s (<0.20s)")
+    print(f"• Total Wall-Clock Time: {total_time}s | Mean Total/Query: {avg_latency}s")
+    print(f"• Stage Breakdown/Query: Retrieval+SQL={avg_retrieval}s, Synthesis={avg_synthesis}s")
     print("=" * 75)
 
     return {
@@ -209,8 +236,29 @@ def run_evaluation_benchmark():
         "avg_recall": avg_recall,
         "avg_confidence": avg_confidence,
         "total_time": total_time,
-        "avg_latency": avg_latency
+        "avg_latency": avg_latency,
+        "avg_retrieval": avg_retrieval,
+        "avg_synthesis": avg_synthesis,
+        "llm_routed": llm_routed,
+        "llm_sql": llm_sql,
+        "llm_synth": llm_synth,
     }
 
 if __name__ == "__main__":
-    run_evaluation_benchmark()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--live", action="store_true", help="Also run stratified 15-query live Gemini API benchmark")
+    args = parser.parse_args()
+
+    # 1. Full 100-query local in-process pipeline benchmark
+    run_evaluation_benchmark(BENCHMARK_100_QUERIES, use_llm=False, label="100-Query Local In-Process Pipeline")
+
+    # 2. Stratified 15-query Live Gemini API benchmark (5 SQL, 5 Docs, 5 Hybrid, incl. ambiguous cases)
+    if args.live:
+        target_ids = {
+            "SQL-01", "SQL-05", "SQL-11", "SQL-16", "SQL-24",
+            "DOC-01", "DOC-08", "DOC-14", "DOC-20", "DOC-26",
+            "HYB-01", "HYB-07", "HYB-12", "HYB-18", "HYB-25",
+        }
+        live_subset = [c for c in BENCHMARK_100_QUERIES if c["id"] in target_ids]
+        run_evaluation_benchmark(live_subset, use_llm=True, label="15-Query Stratified Live Gemini API Benchmark")

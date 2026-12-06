@@ -1,7 +1,7 @@
 import re
 from enum import Enum
 from typing import Dict, Any, Tuple
-from src.config import GEMINI_API_KEY
+from src.config import GEMINI_API_KEY, GEMINI_MODEL, get_gemini_client
 
 class QueryIntent(str, Enum):
     SQL_ONLY = "SQL_ONLY"
@@ -93,8 +93,7 @@ class AgenticRouter:
         # When ambiguous and an LLM is available, delegate to LLM
         if is_ambiguous and GEMINI_API_KEY:
             try:
-                from google import genai
-                client = genai.Client(api_key=GEMINI_API_KEY)
+                client = get_gemini_client()
                 prompt = f"""You are an intent classifier for an enterprise decision analytics system.
 Classify the following query into exactly ONE category:
 - SQL_ONLY: Pure quantitative metrics, revenue, tables, targets, aggregations.
@@ -105,10 +104,10 @@ Question: "{user_question}"
 Return ONLY the category name.
 """
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model=GEMINI_MODEL,
                     contents=prompt
                 )
-                pred = resp.text.strip()
+                pred = resp.text.strip().strip("`").strip()
                 if pred in [e.value for e in QueryIntent]:
                     return {
                         "intent": QueryIntent(pred),
@@ -117,8 +116,8 @@ Return ONLY the category name.
                         "routed_by": "LLM_FALLBACK",
                         "reasoning": f"Ambiguous query successfully resolved via LLM reasoning as {pred}."
                     }
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[Warning] Router LLM fallback failed: {e}")
 
         confidence = round(min(0.99, max(0.60, 0.50 + margin * 0.5)), 2) if total_score > 0 else 0.50
 

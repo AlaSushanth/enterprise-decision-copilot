@@ -32,7 +32,11 @@ class ResponsibleAIGuardrail:
         clean = re.sub(r'[^\d.-]', '', s)
         try:
             val = float(clean)
-            return val * multiplier if multiplier not in [1.0, 1e6] else val
+            if multiplier == 1e6:
+                return val # Keep millions scale consistent with DB 'revenue_millions'
+            if abs(val) >= 100000:
+                return val / 1e6 # Normalize full dollar amounts (e.g. 21,400,000 -> 21.4M)
+            return val * multiplier
         except ValueError:
             return None
 
@@ -56,19 +60,23 @@ class ResponsibleAIGuardrail:
 
     def _compute_derived_variances(self, raw_numbers: List[float]) -> List[float]:
         """
-        Recomputes derived metrics (e.g. percentage change: (B - A) / A)
-        to verify claims like 'down 22.7%' even if 22.7 is not explicitly stored in raw tables.
+        Recomputes derived metrics (percentage changes, pairwise sums, and absolute variances)
+        to verify claims like 'down 22.7%' or '$7.6M variance' derived from raw table values.
         """
         derived = []
         n = len(raw_numbers)
-        # Check pairs of numbers that could represent Q2 vs Q3
-        for i in range(min(n, 20)):
-            for j in range(min(n, 20)):
-                if i != j and raw_numbers[i] > 0:
-                    diff_pct = round(((raw_numbers[j] - raw_numbers[i]) / raw_numbers[i]) * 100, 1)
-                    derived.append(abs(diff_pct))
-                    derived.append(diff_pct)
-        return derived
+        # Check pairs of numbers that could represent Q2 vs Q3 or actual vs target
+        for i in range(min(n, 25)):
+            for j in range(min(n, 25)):
+                if i != j:
+                    # Pairwise sum and difference (e.g. Oncology + Immunology = 21.4, target - actual = 7.6)
+                    derived.append(round(raw_numbers[i] + raw_numbers[j], 2))
+                    derived.append(round(abs(raw_numbers[j] - raw_numbers[i]), 2))
+                    if raw_numbers[i] > 0:
+                        diff_pct = round(((raw_numbers[j] - raw_numbers[i]) / raw_numbers[i]) * 100, 1)
+                        derived.append(abs(diff_pct))
+                        derived.append(diff_pct)
+        return list(set(derived))
 
     def verify_groundedness(self, answer_text: str, sql_context: str, doc_chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
         flags = []
@@ -80,8 +88,13 @@ class ResponsibleAIGuardrail:
             flags.append("Missing explicit source citation tag [Source: ...]")
             confidence_score -= 0.15
 
+        # Strip Markdown structural numbers (headings, list items) and citation tags before numeric claim extraction
+        cleaned_answer = re.sub(r'\[(Source|Doc|Table|Section):?[^\]]+\]', '', answer_text, flags=re.IGNORECASE)
+        cleaned_answer = re.sub(r'(?m)^#+\s*\d+(?:\.\d+)*\.?\s+', '', cleaned_answer)
+        cleaned_answer = re.sub(r'(?m)^\s*\d+\.\s+', '', cleaned_answer)
+
         # 2. Extract answer numbers
-        raw_answer_tokens = re.findall(r'[-+]?\$?\b\d+(?:,\d{3})*(?:\.\d+)?%?(?:\s*(?:million|billion|k|m))?\b', answer_text, re.IGNORECASE)
+        raw_answer_tokens = re.findall(r'[-+]?\$?\b\d+(?:,\d{3})*(?:\.\d+)?%?(?:\s*(?:million|billion|k|m))?\b', cleaned_answer, re.IGNORECASE)
         context_numbers = self._extract_context_numbers(sql_context, doc_chunks)
         derived_numbers = self._compute_derived_variances(context_numbers)
         all_valid_numbers = context_numbers + derived_numbers
